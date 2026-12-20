@@ -3345,7 +3345,6 @@ window.checkoutSharflowPro = checkoutSharflowPro;
 window.updateBillingPanelUI = updateBillingPanelUI;
 window.updateOverviewTrialBanner = updateOverviewTrialBanner;
 window.refreshUserPlanFromServer = refreshUserPlanFromServer;
-window.SHARFLOW_PRO_PRICE_ID = SHARFLOW_PRO_PRICE_ID;
 
 // ── Landing Page Scroll Progress Indicator ──────────────────────────────────
 function updateLandingScrollProgress() {

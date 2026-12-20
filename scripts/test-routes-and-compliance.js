@@ -142,6 +142,54 @@ test("vercel.json includes all required rewrite rules", () => {
     );
     assert.ok(found, `vercel.json missing rewrite for ${req.source} -> ${req.destination}`);
   }
+  assert.ok(
+    rewrites.some((r) => r.source === "/api/collect" && r.destination === "/api/collect.js"),
+    "vercel.json must keep /api/collect -> /api/collect.js rewrite"
+  );
+  assert.ok(
+    !rewrites.some((r) => r.source === "/api/sites" || r.destination === "/api/sites.js"),
+    "vercel.json must not rewrite /api/sites after merging into /api/user.js"
+  );
+});
+
+test("Vercel Serverless Function count does not exceed Hobby limit (12)", () => {
+  const apiDir = path.join(__dirname, "..", "api");
+  const entryFiles = fs
+    .readdirSync(apiDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(js|mjs|cjs|ts)$/.test(entry.name) && !entry.name.startsWith("_"))
+    .map((entry) => entry.name)
+    .sort();
+  assert.ok(
+    entryFiles.length <= 12,
+    `Expected <= 12 Serverless Functions under api/, found ${entryFiles.length}: ${entryFiles.join(", ")}`
+  );
+  assert.ok(!entryFiles.includes("sites.js"), "api/sites.js must be removed after merge");
+  assert.ok(entryFiles.includes("collect.js"), "api/collect.js must remain a separate function");
+  assert.ok(entryFiles.includes("user.js"), "api/user.js must remain present");
+});
+
+test("/t.js cache header in vercel.json uses max-age <= 3600 without stale-while-revalidate", () => {
+  const vercelJson = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "vercel.json"), "utf8")
+  );
+  const tjsHeaderBlock = (vercelJson.headers || []).find((h) => h.source === "/t.js");
+  assert.ok(tjsHeaderBlock, "vercel.json must define headers for /t.js");
+  const cacheHeader = (tjsHeaderBlock.headers || []).find(
+    (h) => String(h.key).toLowerCase() === "cache-control"
+  );
+  assert.ok(cacheHeader, "vercel.json /t.js block must include Cache-Control");
+  const maxAgeMatch = String(cacheHeader.value).match(/max-age=(\d+)/i);
+  assert.ok(maxAgeMatch, "/t.js Cache-Control must include max-age");
+  assert.ok(Number(maxAgeMatch[1]) <= 3600, `/t.js max-age must be <= 3600, got ${maxAgeMatch[1]}`);
+  assert.ok(
+    !/stale-while-revalidate/i.test(String(cacheHeader.value)),
+    "/t.js Cache-Control should not use stale-while-revalidate while script is new"
+  );
+});
+
+test("No leftover undefined SHARFLOW_PRO_PRICE_ID reference in js/app.js", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "js/app.js"), "utf8");
+  assert.ok(!app.includes("SHARFLOW_PRO_PRICE_ID"), "js/app.js must not reference undefined SHARFLOW_PRO_PRICE_ID");
 });
 
 console.log("\n========================================");

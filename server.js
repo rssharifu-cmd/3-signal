@@ -91,7 +91,7 @@ app.get("/", async (req, res, next) => {
 // First-party tracking pixel script with explicit cache headers
 app.get("/t.js", (req, res) => {
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+  res.setHeader("Cache-Control", "public, max-age=3600");
   res.sendFile(path.join(__dirname, "t.js"));
 });
 

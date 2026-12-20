@@ -61,7 +61,8 @@ test("domain normalization and origin matching", () => {
 
   assert.equal(pixel.isDomainAllowedForSite("example.com", "example.com"), true);
   assert.equal(pixel.isDomainAllowedForSite("www.example.com", "example.com"), true);
-  assert.equal(pixel.isDomainAllowedForSite("blog.example.com", "example.com"), true);
+  assert.equal(pixel.isDomainAllowedForSite("blog.example.com", "example.com"), false);
+  assert.equal(pixel.isDomainAllowedForSite("app.example.com", "example.com"), false);
   assert.equal(pixel.isDomainAllowedForSite("evil-example.com", "example.com"), false);
   assert.equal(pixel.isDomainAllowedForSite("example.com.evil.com", "example.com"), false);
   assert.equal(pixel.isDomainAllowedForSite("evil.com", "example.com"), false);
@@ -161,7 +162,7 @@ test("/api/collect handles CORS, method guard, text/plain sendBeacon, privacy, d
   const getRes = await call(collect, { method: "GET", email: null });
   assert.equal(getRes.statusCode, 405);
 
-  // Missing salt fails closed
+  // Missing or too-short salt fails closed without writing events
   const savedSalt = process.env.PIXEL_HASH_SALT;
   delete process.env.PIXEL_HASH_SALT;
   const noSaltRes = await call(collect, {
@@ -171,6 +172,15 @@ test("/api/collect handles CORS, method guard, text/plain sendBeacon, privacy, d
     headers: { origin: "https://shop.example.com", "user-agent": BROWSER_UA },
   });
   assert.equal(noSaltRes.statusCode, 503);
+  process.env.PIXEL_HASH_SALT = "too-short";
+  const shortSaltRes = await call(collect, {
+    method: "POST",
+    email: null,
+    body: makeValidPayload(),
+    headers: { origin: "https://shop.example.com", "user-agent": BROWSER_UA },
+  });
+  assert.equal(shortSaltRes.statusCode, 503);
+  assert.equal((db.data.events || []).length, 0);
   process.env.PIXEL_HASH_SALT = savedSalt;
 
   // Missing origin rejected
@@ -183,7 +193,7 @@ test("/api/collect handles CORS, method guard, text/plain sendBeacon, privacy, d
   assert.equal(noOriginRes.statusCode, 403);
   assert.equal(noOriginRes.body.error, "missing_origin");
 
-  // Domain mismatch rejected
+  // Domain mismatch rejected (including arbitrary subdomain)
   const mismatchRes = await call(collect, {
     method: "POST",
     email: null,
@@ -192,6 +202,15 @@ test("/api/collect handles CORS, method guard, text/plain sendBeacon, privacy, d
   });
   assert.equal(mismatchRes.statusCode, 403);
   assert.equal(mismatchRes.body.error, "domain_mismatch");
+
+  const subdomainRes = await call(collect, {
+    method: "POST",
+    email: null,
+    body: makeValidPayload(),
+    headers: { origin: "https://sub.shop.example.com", "user-agent": BROWSER_UA },
+  });
+  assert.equal(subdomainRes.statusCode, 403);
+  assert.equal(subdomainRes.body.error, "domain_mismatch");
   assert.equal((db.data.events || []).length, 0);
 
   // Bot & empty UA dropped silently with 204 and zero DB writes
@@ -340,24 +359,25 @@ test("aggregateDailyStats matches hand-counted totals and is idempotent", async 
   });
 });
 
-test("/api/sites supports create, installStatus transition, ownership isolation, plan limits, and disable", async () => {
+test("/api/user sites actions support create, installStatus transition, ownership isolation, plan limits, disable/enable, and update", async () => {
   setupEnv();
   const owner = user({ _id: "owner-1", email: "owner@example.com", plan: "analytics", subscriptionStatus: "active" });
   const other = user({ _id: "owner-2", email: "other@example.com" });
   const db = mockDb({ users: [owner, other], sites: [] });
   const load = loader({ db });
-  const sitesApi = load("api/sites.js");
+  const userApi = load("api/user.js");
   const collectApi = load("api/collect.js");
 
   // Unauthenticated rejected
-  const unauth = await call(sitesApi, { method: "GET", email: null });
+  const unauth = await call(userApi, { method: "GET", url: "/api/user?action=sites", query: { action: "sites" }, email: null });
   assert.equal(unauth.statusCode, 401);
 
   // Create site
-  const createdRes = await call(sitesApi, {
+  const createdRes = await call(userApi, {
     method: "POST",
+    url: "/api/user",
     email: owner.email,
-    body: { domain: "https://www.MyBrand.com/home", timezone: "America/Chicago" },
+    body: { action: "site_create", domain: "https://www.MyBrand.com/home", timezone: "America/Chicago" },
   });
   assert.equal(createdRes.statusCode, 201);
   assert.equal(createdRes.body.site.domain, "mybrand.com");
@@ -365,33 +385,60 @@ test("/api/sites supports create, installStatus transition, ownership isolation,
   assert.ok(createdRes.body.site.snippet.includes(`data-site-key="${createdRes.body.site.siteKey}"`));
 
   // Duplicate domain returns 409
-  const dupRes = await call(sitesApi, {
+  const dupRes = await call(userApi, {
     method: "POST",
+    url: "/api/user",
     email: owner.email,
-    body: { domain: "mybrand.com" },
+    body: { action: "site_create", domain: "mybrand.com" },
   });
   assert.equal(dupRes.statusCode, 409);
 
+  // Unknown site_* action returns 400
+  const badActionRes = await call(userApi, {
+    method: "POST",
+    url: "/api/user",
+    email: owner.email,
+    body: { action: "site_drop_all" },
+  });
+  assert.equal(badActionRes.statusCode, 400);
+  assert.equal(badActionRes.body.error, "invalid_action");
+
+  // Sites actions cannot be reached via public /api/collect
+  const collectProbe = await call(collectApi, {
+    method: "POST",
+    email: null,
+    body: { action: "site_create", domain: "evil.com" },
+    headers: { origin: "https://mybrand.com", "user-agent": BROWSER_UA },
+  });
+  assert.equal(collectProbe.statusCode, 400);
+
   // Plan limit enforcement (Analytics capped at 1 active site when PLANS_ENFORCED=true)
   process.env.PLANS_ENFORCED = "true";
-  const overLimitRes = await call(sitesApi, {
+  const overLimitRes = await call(userApi, {
     method: "POST",
+    url: "/api/user",
     email: owner.email,
-    body: { domain: "secondsite.com" },
+    body: { action: "site_create", domain: "secondsite.com" },
   });
   assert.equal(overLimitRes.statusCode, 403);
   assert.equal(overLimitRes.body.error, "site_limit_reached");
   process.env.PLANS_ENFORCED = "false";
 
   // Ownership isolation: other user cannot see or disable owner's site
-  const otherList = await call(sitesApi, { method: "GET", email: other.email });
+  const otherList = await call(userApi, {
+    method: "GET",
+    url: "/api/user?action=sites",
+    query: { action: "sites" },
+    email: other.email,
+  });
   assert.equal(otherList.statusCode, 200);
   assert.equal(otherList.body.sites.length, 0);
 
-  const otherDisable = await call(sitesApi, {
+  const otherDisable = await call(userApi, {
     method: "POST",
+    url: "/api/user",
     email: other.email,
-    body: { action: "disable", siteId: createdRes.body.site.id },
+    body: { action: "site_disable", siteId: createdRes.body.site.id },
   });
   assert.equal(otherDisable.statusCode, 404);
 
@@ -404,15 +451,31 @@ test("/api/sites supports create, installStatus transition, ownership isolation,
   });
   assert.equal(evRes.statusCode, 204);
 
-  const listAfterEvent = await call(sitesApi, { method: "GET", email: owner.email });
+  const listAfterEvent = await call(userApi, {
+    method: "GET",
+    url: "/api/user?action=sites",
+    query: { action: "sites" },
+    email: owner.email,
+  });
   assert.equal(listAfterEvent.statusCode, 200);
   assert.equal(listAfterEvent.body.sites[0].installStatus, "installed");
 
-  // Disable site blocks further events
-  const disableRes = await call(sitesApi, {
-    method: "POST",
+  // PATCH updates timezone scoped to owner
+  const patchRes = await call(userApi, {
+    method: "PATCH",
+    url: "/api/user",
     email: owner.email,
-    body: { action: "disable", siteId: createdRes.body.site.id },
+    body: { siteId: createdRes.body.site.id, timezone: "America/Los_Angeles" },
+  });
+  assert.equal(patchRes.statusCode, 200);
+  assert.equal(patchRes.body.site.timezone, "America/Los_Angeles");
+
+  // Disable site blocks further events
+  const disableRes = await call(userApi, {
+    method: "POST",
+    url: "/api/user",
+    email: owner.email,
+    body: { action: "site_disable", siteId: createdRes.body.site.id },
   });
   assert.equal(disableRes.statusCode, 200);
   assert.equal(disableRes.body.site.status, "disabled");
@@ -425,6 +488,22 @@ test("/api/sites supports create, installStatus transition, ownership isolation,
   });
   assert.equal(afterDisable.statusCode, 403);
   assert.equal(afterDisable.body.error, "site_disabled");
+
+  // Re-enable site works
+  const enableRes = await call(userApi, {
+    method: "POST",
+    url: "/api/user",
+    email: owner.email,
+    body: { action: "site_enable", siteId: createdRes.body.site.id },
+  });
+  assert.equal(enableRes.statusCode, 200);
+  assert.equal(enableRes.body.site.status, "active");
+
+  // Existing GET /api/user profile response stays intact
+  const profileRes = await call(userApi, { method: "GET", url: "/api/user", email: owner.email });
+  assert.equal(profileRes.statusCode, 200);
+  assert.equal(profileRes.body.ok, true);
+  assert.equal(profileRes.body.user.email, owner.email);
 });
 
 test("PIXEL_INDEX_SPECS declares 90-day TTL and required unique indexes", () => {

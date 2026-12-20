@@ -203,15 +203,15 @@ function extractRequestOriginHost(headers = {}) {
 
 /**
  * Checks whether a request Origin/Referer host is permitted for a site's registered domain.
- * Allows exact domain, "www." prefix, and subdomains of the registered domain.
- * Rejects suffix/prefix lookalikes such as "evil-example.com" or "example.com.evil.com".
+ * Allows only the exact registered domain and its "www." variant.
+ * Rejects arbitrary subdomains, suffix/prefix lookalikes, and unrelated domains.
  */
 function isDomainAllowedForSite(requestHost, siteDomain) {
   if (typeof requestHost !== "string" || typeof siteDomain !== "string") return false;
   const host = requestHost.trim().toLowerCase().replace(/\.$/, "");
   const base = siteDomain.trim().toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
   if (!host || !base) return false;
-  return host === base || host.endsWith(`.${base}`);
+  return host === base || host === `www.${base}`;
 }
 
 function sanitizePath(raw) {
