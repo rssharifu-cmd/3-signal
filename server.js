@@ -13,6 +13,7 @@ app.use(
   })
 );
 app.use(express.urlencoded({ extended: true }));
+app.use(express.text({ type: "text/plain", limit: "16kb" }));
 
 // Serve frontend assets cleanly from directories
 app.use("/css", express.static(path.join(__dirname, "css")));
@@ -85,6 +86,13 @@ app.get("/", async (req, res, next) => {
     return callbackHandler(req, res);
   }
   next();
+});
+
+// First-party tracking pixel script with explicit cache headers
+app.get("/t.js", (req, res) => {
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+  res.sendFile(path.join(__dirname, "t.js"));
 });
 
 // Serve root-level files like favicon or specific assets

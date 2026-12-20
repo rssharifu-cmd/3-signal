@@ -18,6 +18,13 @@
       ]
     },
     {
+      "source": "/t.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
+    {
       "source": "/",
       "headers": [
         { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" }
@@ -44,6 +51,8 @@
     { "source": "/api/paddle-webhook", "destination": "/api/paddle-webhook.js" },
     { "source": "/api/billing", "destination": "/api/billing.js" },
     { "source": "/api/lemon-webhook", "destination": "/api/lemon-webhook.js" },
+    { "source": "/api/collect", "destination": "/api/collect.js" },
+    { "source": "/api/sites", "destination": "/api/sites.js" },
     { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/privacy/", "destination": "/privacy.html" },
     { "source": "/terms", "destination": "/terms.html" },
